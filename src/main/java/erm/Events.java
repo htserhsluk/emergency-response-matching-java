@@ -19,6 +19,17 @@ import org.springframework.web.bind.annotation.*;
 class Events {
     static final String NAME="matching.work";
     @Bean Queue workQueue(){return new Queue(NAME,true);}
+    static final String DEAD="matching.dlq";
+    @Bean Queue deadQueue(){return new Queue(DEAD,true);}
+
+    static void confirmed(RabbitTemplate rabbit,String destination,byte[] bytes) throws Exception {
+        var confirmation=new CorrelationData();
+        var msg=MessageBuilder.withBody(bytes).setDeliveryMode(MessageDeliveryMode.PERSISTENT)
+            .setContentType("application/json").build();
+        rabbit.send("",destination,msg,confirmation);
+        if(!confirmation.getFuture().get(4,TimeUnit.SECONDS).isAck() || confirmation.getReturned()!=null)
+            throw new IllegalStateException("Delivery not confirmed");
+    }
     record Job(String requestId,long generation){}
     static void enqueue(JdbcTemplate j,ObjectNode r){
         j.update("""
@@ -46,25 +57,31 @@ class Delivery {
         this.db=db;this.rabbit=rabbit;this.workflow=workflow;
     }
     @PostMapping("/internal/process")
-    void process(@RequestBody Events.Job job){workflow.process(job.requestId(),job.generation());}
+    void process(@RequestBody Events.Job job){
+        try{workflow.process(job.requestId(),job.generation());}
+        catch(RuntimeException failure){
+            System.getLogger("delivery").log(System.Logger.Level.WARNING,"Match deferred for "+job.requestId(),failure);
+            workflow.defer(job);
+        }
+    }
 
-    private record Pending(Events.Job job,long revision){}
+    private record Pending(Events.Job job,long revision,boolean paused){}
     @Scheduled(fixedDelay=400)
     void publish(){
         for(int i=0;i<3;i++){
             try{
                 var jdbc=db.shard(i);
-                var batch=jdbc.query("select request_id,generation,revision from outbox order by queued_at limit 20",
-                    (rs,n)->new Pending(new Events.Job(rs.getString(1),rs.getLong(2)),rs.getLong(3)));
+                var batch=jdbc.query("""
+                    select request_id,generation,revision,body#>>'{matching,state}'='PAUSED'
+                    from outbox join requests on requests.id=outbox.request_id
+                    where coalesce((body#>>'{matching,retryAfter}')::timestamptz,now()) <= now()
+                    order by queued_at limit 20
+                    """,(rs,n)->new Pending(new Events.Job(rs.getString(1),rs.getLong(2)),rs.getLong(3),rs.getBoolean(4)));
                 for(var row:batch){
                     var job=row.job();
-                    var confirmation=new CorrelationData();
-                    var msg=MessageBuilder.withBody(Util.MAPPER.writeValueAsBytes(job))
-                        .setDeliveryMode(MessageDeliveryMode.PERSISTENT).setContentType("application/json").build();
-                    rabbit.send("",Events.NAME,msg,confirmation);
-                    if(confirmation.getFuture().get(4,TimeUnit.SECONDS).isAck() && confirmation.getReturned()==null)
-                        jdbc.update("delete from outbox where request_id=? and generation=? and revision=?",
-                            job.requestId(),job.generation(),row.revision());
+                    Events.confirmed(rabbit,row.paused()?Events.DEAD:Events.NAME,Util.MAPPER.writeValueAsBytes(job));
+                    jdbc.update("delete from outbox where request_id=? and generation=? and revision=?",
+                        job.requestId(),job.generation(),row.revision());
                 }
             }catch(InterruptedException e){Thread.currentThread().interrupt();return;}
             catch(Exception e){
@@ -78,12 +95,26 @@ class Delivery {
 @ConditionalOnProperty(name="role",havingValue="matching")
 class Worker {
     private final Remote remote;
-    Worker(Remote remote){this.remote=remote;}
+    private final RabbitTemplate rabbit;
+    Worker(Remote remote,RabbitTemplate rabbit){this.remote=remote;this.rabbit=rabbit;}
+
+    static Events.Job parse(byte[] bytes){
+        try{
+            var job=Util.MAPPER.readValue(bytes,Events.Job.class);
+            if(job==null||job.generation()<1) return null;
+            Util.shard(job.requestId());
+            return job;
+        }catch(java.io.IOException|IllegalArgumentException e){return null;}
+    }
     @RabbitListener(queues=Events.NAME)
-    void match(byte[] bytes) throws java.io.IOException,InterruptedException {
-        Events.Job job=Util.MAPPER.readValue(bytes,Events.Job.class);
-        try{remote.post("/internal/process",job);}
-        catch(RuntimeException e){
+    void match(Message message) throws InterruptedException {
+        byte[] bytes=message.getBody();
+        Events.Job job=parse(bytes);
+        try{
+            if(job==null) Events.confirmed(rabbit,Events.DEAD,bytes);
+            else remote.post("/internal/process",job);
+        }catch(InterruptedException e){Thread.currentThread().interrupt();throw e;}
+        catch(Exception e){
             Thread.sleep(1000);
             throw new org.springframework.amqp.ImmediateRequeueAmqpException("Retry pending match",e);
         }

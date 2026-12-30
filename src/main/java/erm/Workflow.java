@@ -73,12 +73,40 @@ class Workflow {
         request.put("status", status).putObject("matching").put("state", phase).put("radiusMeters", radius);
     }
 
+    private boolean blocked(ObjectNode r) {
+        String until = r.at("/matching/retryAfter").asText("");
+        return r.at("/matching/state").asText().equals("PAUSED")
+                || (!until.isEmpty() && Instant.parse(until).isAfter(Instant.now()));
+    }
+
+    // Record the retry before acknowledging the failed delivery. When the request
+    // shard itself is down this transaction fails and the broker retains the job.
+    void defer(Events.Job job) {
+        db.tx(job.requestId(), jdbc -> {
+            Work w = lock(jdbc, job.requestId());
+            if (w == null || w.request.path("generation").asLong() != job.generation()
+                    || !active(w.request) || blocked(w.request)) return null;
+            var r = w.request;
+            int attempt = r.at("/matching/attempts").asInt() + 1;
+            int radius = r.at("/matching/radiusMeters").asInt();
+            boolean pause = attempt >= 8;
+            state(r, r.path("status").asText(), pause ? "PAUSED" : "RETRYING", radius);
+            var progress = (ObjectNode) r.get("matching");
+            progress.put("attempts", attempt).put("reason", "Processing could not be confirmed");
+            if (!pause) progress.put("retryAfter", Instant.now().plusSeconds(Math.min(60, 1L << attempt)).toString());
+            save(jdbc, r, w.intent);
+            Events.enqueue(jdbc, r);
+            return null;
+        });
+    }
+
     void process(String requestId, long generation) {
         for (int step = 0; step < 16; step++) {
             boolean done = db.tx(requestId, jdbc -> {
                 Work work = lock(jdbc, requestId);
                 if (work == null || work.request.path("generation").asLong() != generation) return true;
                 ObjectNode request = work.request;
+                if (blocked(request)) return true;
                 int radius = request.at("/matching/radiusMeters").asInt();
                 return switch (request.path("status").asText()) {
                     case "PENDING" -> plan(jdbc, request, radius);
@@ -164,6 +192,7 @@ class Workflow {
             try {
                 var ids = db.shard(i).queryForList("""
                         select id from requests where body->>'status' in ('UNMATCHED','PENDING','ASSIGNING')
+                        and body#>>'{matching,state}' is distinct from 'PAUSED'
                         and checked_at < now() - case when body->>'status'='UNMATCHED'
                             then interval '2 seconds' else interval '30 seconds' end
                         order by checked_at,id limit 20
@@ -174,6 +203,7 @@ class Workflow {
                             Work work = lock(jdbc, id);
                             if (work == null) return null;
                             var request = work.request;
+                            if (blocked(request)) return null;
                             if ("UNMATCHED".equals(request.path("status").asText())) {
                                 if (nearest(request, Candidate.MAX) == null) {
                                     jdbc.update("update requests set checked_at=now() where id=?", id);

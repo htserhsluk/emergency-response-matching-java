@@ -160,3 +160,8 @@ test('failed history lookup still checks its linked request, and Retry keeps con
  assert.ok(all().includes('0 metres'));
  assert.equal(h.elements.get('record-detail-retry').hidden,false);
 });
+test('paused reservation can be resumed with its existing assignment intent',()=>{
+ const h=resourceHarness();
+ vm.runInContext("displayRequest({id:'id',type:'FOOD',status:'ASSIGNING',location:{latitude:0,longitude:0},matching:{state:'PAUSED',radiusMeters:1000}})",h.context);
+ assert.equal(h.elements.get('match').disabled,false);
+});

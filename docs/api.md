@@ -10,7 +10,7 @@ Use JSON and a printable ASCII `Idempotency-Key` of 16–128 characters for ever
 | POST | /resources | 201 | `{"type":"WATER","location":{"latitude":15,"longitude":76},"availability":true}` |
 | GET | /resources | 200 | Global page with items and optional next |
 | PUT | /resources/{id}/status | 200 | `{"status":"UNAVAILABLE"}` or AVAILABLE while unallocated |
-| POST | /match/{id} | 200 | `{}` queues another generation for an unmatched request, otherwise returns current state |
+| POST | /match/{id} | 200 | `{}` queues a new generation for unmatched work or resumes a paused intent without changing its identity |
 
 Types are WATER, FOOD, SHELTER, MEDICINE and TRANSPORTATION. Latitude ranges from −90 to 90 and longitude from −180 to 180. Details require 1–2,000 Unicode code points with non-whitespace content. IDs contain 32 lowercase hexadecimal digits.
 

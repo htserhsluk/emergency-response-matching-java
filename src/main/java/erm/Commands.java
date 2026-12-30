@@ -92,6 +92,12 @@ class Commands {
         if(!body.isEmpty()) throw new IllegalArgumentException();
         return once(id,"match",key,body,j->{
             var obj=load(j,"requests",id,true);
+            if("PAUSED".equals(obj.at("/matching/state").asText())){
+                int radius=obj.at("/matching/radiusMeters").asInt();
+                obj.putObject("matching").put("state","SEARCHING").put("radiusMeters",radius);
+                j.update("update requests set body=?::jsonb,checked_at=now() where id=?",obj.toString(),id);
+                Events.enqueue(j,obj);
+            }
             if("UNMATCHED".equals(obj.path("status").asText())){
                 obj.put("status","PENDING").put("generation",obj.get("generation").asLong()+1);
                 obj.remove("matching");

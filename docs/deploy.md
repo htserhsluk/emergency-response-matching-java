@@ -27,6 +27,7 @@ Close any dashboard tunnel before these scripts. Run one at a time on a disposab
 ```powershell
 ./scripts/test-k8s-public-api.ps1
 ./scripts/test-k8s-dashboard.ps1
+./scripts/test-k8s-dead-letter.ps1
 ./scripts/test-k8s-distribution.ps1
 ./scripts/test-k8s-matching.ps1
 ./scripts/test-k8s-messaging.ps1
@@ -37,7 +38,7 @@ Close any dashboard tunnel before these scripts. Run one at a time on a disposab
 ./scripts/test-k8s-failure-matrix.ps1
 ```
 
-Distribution checks duplicate submission and both copies of each shard. Matching checks queue buildup with zero consumers, scaling to two workers, worker replacement, broker and coordinator restarts, unique allocation and completion. Messaging inspects pending outbox rows while RabbitMQ is down and checks the restored queue. The failure matrix deliberately disables synchronous replication temporarily and pauses replay to exercise promotion refusal.
+The dead-letter test adds one malformed message to the local broker and leaves its copy in the dead-letter queue. Distribution checks duplicate submission and both copies of each shard. Matching checks queue buildup with zero consumers, scaling to two workers, worker replacement, broker and coordinator restarts, unique allocation and completion. Messaging inspects pending outbox rows while RabbitMQ is down and checks the restored queue. The failure matrix deliberately disables synchronous replication temporarily and pauses replay to exercise promotion refusal.
 
 Offline checks need no running cluster.
 

@@ -162,4 +162,26 @@ class WorkflowPostgresTest {
         }while(cursor!=null);
         assertThat(ids).hasSize(7);
     }
+    @Test void failedReservationKeepsOriginalIntentThroughPauseAndResume(){
+        String original=resource("reserved",0);
+        var intent=Util.json("{}").put("resourceId",original).put("generation",1).put("distanceMeters",0);
+        db.forId(req).update("update requests set body=?::jsonb,intent=?::jsonb where id=?",
+            body(req).put("status","ASSIGNING").toString(),intent.toString(),req);
+        var event=new Events.Job(req,1);
+        workflow.defer(event);
+        workflow.defer(event);
+        assertThat(body(req).at("/matching/attempts").asInt()).isEqualTo(1);
+        assertThat(body(req).at("/matching/state").asText()).isEqualTo("RETRYING");
+        for(int n=1;n<8;n++){
+            db.forId(req).update("update requests set body=body #- '{matching,retryAfter}' where id=?",req);
+            workflow.defer(event);
+        }
+        workflow.process(req,1);
+        assertThat(body(req).at("/matching/state").asText()).isEqualTo("PAUSED");
+        var cmd=new Commands(db);
+        cmd.match(req,"retry-paused-operation",Util.json("{}"));
+        assertThat(body(req).get("generation").asLong()).isEqualTo(1);
+        workflow.process(req,1);
+        assertThat(body(req).get("assignedResourceId").asText()).isEqualTo(original);
+    }
 }

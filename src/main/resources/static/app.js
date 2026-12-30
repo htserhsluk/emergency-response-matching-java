@@ -21,20 +21,21 @@ function locationInput(){
  return {latitude:Number(lat.value),longitude:Number(lon.value)};
 }
 function el(tag,text,className){const e=document.createElement(tag);e.textContent=text;if(className)e.className=className;return e;}
-async function action(button,run){button.disabled=true;try{await run();}catch(e){message(e.message,true);}finally{button.disabled=false;if(lastRequest){$('complete').disabled=lastRequest.status!=='ASSIGNED';$('match').disabled=!['PENDING','UNMATCHED'].includes(lastRequest.status);}}}
+function canRetry(r){return r.matching?.state==='PAUSED'||['PENDING','UNMATCHED'].includes(r.status);}
+async function action(button,run){button.disabled=true;try{await run();}catch(e){message(e.message,true);}finally{button.disabled=false;if(lastRequest){$('complete').disabled=lastRequest.status!=='ASSIGNED';$('match').disabled=!canRetry(lastRequest);}}}
 function displayRequest(r){
  const previousAssignment=lastRequest&&lastRequest.assignedResourceId;
  lastRequest=r;
  if(resourceLoaded&&r.assignedResourceId&&previousAssignment!==r.assignedResourceId)resources();
  const box=$('request-result');box.replaceChildren(el('span',r.status,'badge'),el('p',`Request ${r.id}`),el('p',`${r.type} • ${r.location.latitude}, ${r.location.longitude}`),el('p',r.details));
  if(r.matching){
-  const labels={SEARCHING:'Search in progress',RETRYING:'Waiting to confirm processing; retry is scheduled',LEGACY_UNMATCHED:'No resource found under the previous 10 km policy; automatic matching can search up to 4,000 km',PAUSED:'Processing paused after repeated failures; operator attention is needed',EXHAUSTED:'No eligible resource found within 4,000 km. Matching resumes when assistance becomes available',ASSIGNED:'Allocation saved'};
+  const labels={SEARCHING:'Search in progress',RETRYING:'Waiting to confirm processing; retry is scheduled',LEGACY_UNMATCHED:'No resource found under the previous 10 km policy; automatic matching can search up to 4,000 km',PAUSED:'Processing paused after repeated failures; use Retry matching after service recovery',EXHAUSTED:'No eligible resource found within 4,000 km. Matching resumes when assistance becomes available',ASSIGNED:'Allocation saved'};
   box.append(el('p',(labels[r.matching.state]||r.matching.state)+` · Current search radius: ${(r.matching.radiusMeters/1000).toLocaleString()} km`));
  }
  if(r.assignedResourceId)box.append(el('p',`Assigned resource: ${r.assignedResourceId}`));
  if(r.assignment){box.append(el('p',`Observed distance: ${r.assignment.distanceMeters.toFixed(1)} metres`));if(r.assignment.location){box.append(el('p',`Resource location: ${r.assignment.location.latitude}, ${r.assignment.location.longitude}`));}else{box.append(el('p','Resource location temporarily unavailable; assignment status is saved.'));}}
  if(typeof drawAssignment==='function')drawAssignment(r);
- $('complete').disabled=r.status!=='ASSIGNED';$('match').disabled=!['PENDING','UNMATCHED'].includes(r.status);
+ $('complete').disabled=r.status!=='ASSIGNED';$('match').disabled=!canRetry(r);
 }
 async function refresh(generation=followGeneration){if(!selected)return;const id=selected,sequence=++requestRefresh;const r=await api('/requests/'+id);if(selected===id&&generation===followGeneration&&sequence===requestRefresh){displayRequest(r);await notifications(id,'',generation);}return r;}
 function follow(id){const generation=++followGeneration;selected=id;lastRequest=null;if(typeof focusMapRequest==='function')focusMapRequest(id);$('request-id').value=id;$('request-result').textContent='Loading saved status…';$('inbox-list').textContent='Loading inbox…';$('match').disabled=true;$('complete').disabled=true;clearTimeout(timer);const poll=async()=>{let delay=3000;try{await refresh(generation);}catch(e){if(generation===followGeneration)message('Status or inbox refresh failed: '+e.message,true);delay=10000;}if(generation===followGeneration)timer=setTimeout(poll,delay);};poll();}
